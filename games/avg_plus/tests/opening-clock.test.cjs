@@ -27,7 +27,7 @@ Module._load=function(id,...args){if(id==='cc')return {
  tween:target=>new FrameTween(target),
 };return originalLoad.call(this,id,...args);};
 const {GamePresentation}=require('../assets/mods/base-card/GamePresentation.ts');
-const {OPENING_DEAL_TIMING,openingBoardLaunchInterval,parseOpeningStockMotion}=require('../assets/mods/base-card/GameVisualTypes.ts');
+const {OPENING_DEAL_TIMING,openingBoardLaunchInterval,openingBoardDealFinishTime,openingBoardDealFinishCap,parseOpeningStockMotion}=require('../assets/mods/base-card/GameVisualTypes.ts');
 const motion=parseOpeningStockMotion(require('../assets/art/resources/config/card-opening-motion.json'));
 Module._load=originalLoad;
 function makePage(){const page=new GamePresentation();page.openingTime=()=>now;return page;}
@@ -49,8 +49,9 @@ for(const fps of [10,15,30,60])test(`51-card opening keeps its bounded elapsed-t
  assert.deepEqual(landed,Array.from({length:count},(_,i)=>i));
  const idealLastLaunch=(count-1)*openingBoardLaunchInterval(count);
  assert.ok(launches.at(-1).time<=idealLastLaunch+3/fps,`last launch drifted to ${launches.at(-1).time}s`);
- assert.ok(now<=1.1+4/fps+1e-9,`deal drifted beyond its frame allowance: ${now}`);
- if(fps>=30)assert.ok(now<1.5,`board failed to land within 1.5 seconds: ${now}`);
+ const dealBudget=openingBoardDealFinishTime(count)+4/fps;
+ assert.ok(now<=dealBudget+1e-9,`deal drifted beyond its frame allowance: ${now}`);
+ if(fps>=30)assert.ok(now<openingBoardDealFinishCap(count)+0.08,`board failed to land in time: ${now}`);
  assert.equal(running.size,0,'all owned clock and landing tweens must stop');
  page.onDestroy();
 });
@@ -70,14 +71,14 @@ for(const fps of [15,60])test(`the sampled stock chain shares one clock at ${fps
  assert.equal(running.size,0);page.onDestroy();
 });
 
-test('the board landing uses linear position and angle and owns all its tweens',async()=>{
+test('the board landing uses eased motion, squash-stretch, and owns all its tweens',async()=>{
  running.clear();now=0;const positions=[],page=makePage(),node={position:{x:0,y:100,z:0,clone(){return {...this};}},angle:12,setScale(){},setPosition(x,y,z){this.position={x,y,z};positions.push(y);}};page.cardShadowFor=()=>null;
- const work=page.animateOpeningLanding(node,{x:1,y:2,z:0},0,{x:1,y:1,z:1},.24);
+ const work=page.animateOpeningLanding(node,{x:1,y:2,z:0},0,{x:1,y:1,z:1},OPENING_DEAL_TIMING.cardDuration);
  assert.equal(running.size,1);for(const tween of running)assert.equal(tween.actions[0].options.easing,'linear');
  let done=false;work.then(()=>done=true);
  // Real time advances while the native tween's delta is deliberately much smaller.
  for(let frame=0;frame<12&&!done;frame++){now+=.04;for(const tween of [...running])tween.step(.001);await Promise.resolve();await Promise.resolve();}
- await work;assert.ok(now<=.32);assert.deepEqual(node.position,{x:1,y:2,z:0});assert.equal(node.angle,0);
+ await work;assert.ok(now<=OPENING_DEAL_TIMING.cardDuration+0.22);assert.deepEqual(node.position,{x:1,y:2,z:0});assert.equal(node.angle,0);
  assert.ok(positions.every((y,index)=>y>=2&&y<=100&&(index===0||y<=positions[index-1])));
  assert.equal(running.size,0);page.onDestroy();
 });

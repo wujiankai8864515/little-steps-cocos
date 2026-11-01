@@ -15,6 +15,9 @@ test('redrawing after a cancelled large opening lands current and stock shadows 
  page.stackBackupCardsLeftToRight=()=>{};page.applyCardSprite=async()=>{};
  page.renderCurrent({currentCardName:'poker_spade_black_13'},1);
  page.renderBackup({stockRemainingCount:2,controls:{addBackupVisible:false}});
- for(const shadow of shadows.values()){assert.equal(shadow.simulatedHeight,0);assert.equal(shadow.visible,true)}
+ for(const shadow of shadows.values()){assert.equal(shadow.simulatedHeight,0);}
+ assert.equal(shadows.get(current).visible,true);
+ assert.equal(shadows.get(cards[0]).visible,true);
+ assert.equal(shadows.get(cards[1]).visible,false);
  assert.deepEqual(cards.map(c=>c.position.x),[-117,-95]);assert.equal(stock.position.y,current.position.y);
 });

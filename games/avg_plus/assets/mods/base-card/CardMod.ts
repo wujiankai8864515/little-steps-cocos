@@ -9,7 +9,7 @@ import {
 import { GameSessionStore, GameSessionSnapshot, PaidGameAction } from './GameSessionStore';
 import { manifest } from './ModManifest';
 import type { EconomyConfig } from '../base-shell/CatalogConfig';
-export interface CardState { core: SolitaireCoreSnapshot; session: GameSessionSnapshot; paused: boolean; rng: number; lastMove: { kind: 'board' | 'stock' | 'addBackup'; slotId?: string; cardName?: string } | null; }
+export interface CardState { core: SolitaireCoreSnapshot; session: GameSessionSnapshot; paused: boolean; rng: number; lastMove: { kind: 'board' | 'stock' | 'addBackup'; slotId?: string; cardName?: string; revealedSlotIds?: readonly string[] } | null; }
 export interface CardPorts { render(ctx: CommittedContext): readonly PresentationTask[]; afterRender(ctx: CommittedContext): void; }
 export interface CardSetupOptions {
     readonly initialStockCount?: number;
@@ -87,7 +87,7 @@ export function createCardMod(
                     const progressSuits = session.getViewState().progressSuits;
                     session.finishRewardCycle();
                     const completionRewardCoins = core.isComplete ? session.awardCompletion() : 0;
-                    state.lastMove = { kind: 'board', slotId, cardName: move.removedCard.cardName };
+                    state.lastMove = { kind: 'board', slotId, cardName: move.removedCard.cardName, revealedSlotIds: move.revealedSlotIds };
                     ctx.recordUndo();
                     ctx.result = { kind: 'play', slotId, move, hit, progressCells, progressSuits, rewardCoins: hit.rewardCoins, completionRewardCoins, complete: core.isComplete };
                     break;
@@ -105,9 +105,10 @@ export function createCardMod(
                 }
                 case 'card.addBackup': {
                     if (session.wildReady || core.stockRemainingCount) ctx.reject('只有牌堆耗尽后可以加牌');
+                    const missedSlotIds = core.legalMoveSlotIds;
                     afford(PaidGameAction.AddBackup); const added = core.addStockCards(5);
                     if (added !== 5) ctx.reject('无法足额补牌'); session.spend(PaidGameAction.AddBackup);
-                    state.lastMove = { kind: 'addBackup' }; ctx.recordUndo(); ctx.result = { kind: 'addBackup', added }; break;
+                    state.lastMove = { kind: 'addBackup' }; ctx.recordUndo(); ctx.result = { kind: 'addBackup', added, missedSlotIds }; break;
                 }
                 case 'card.rollback': {
                     const previousProgress = session.getViewState().progressCells;

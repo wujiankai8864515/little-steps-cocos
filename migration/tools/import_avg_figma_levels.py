@@ -83,11 +83,30 @@ def convert(raw, source):
         raise ValueError('Empty board: ' + raw['name'])
     polygons = [polygon(s) for s in slots]
     # Preserve Figma paint order. A later sibling blocks an earlier overlapping card.
+    # Preserve Figma paint order; drop indirect cover when a middle card blocks the overlap.
     for lower in range(len(slots)):
-        for upper in range(lower+1,len(slots)):
-            if intersection_area(polygons[lower],polygons[upper]) > 1.0:
-                slots[lower]['coveredBy'].append(slots[upper]['id'])
-                slots[upper]['covers'].append(slots[lower]['id'])
+        for upper in range(lower + 1, len(slots)):
+            if intersection_area(polygons[lower], polygons[upper]) <= 1.0:
+                continue
+            candidates = [
+                index for index in range(len(slots))
+                if slots[index]['zIndex'] > slots[lower]['zIndex']
+                and intersection_area(polygons[lower], polygons[index]) > 1.0
+            ]
+            candidates.sort(key=lambda index: slots[index]['zIndex'])
+            for cover in candidates:
+                if slots[cover]['zIndex'] <= slots[lower]['zIndex']:
+                    continue
+                blocked = any(
+                    slots[middle]['zIndex'] > slots[lower]['zIndex']
+                    and slots[middle]['zIndex'] < slots[cover]['zIndex']
+                    and intersection_area(polygons[lower], polygons[middle]) > 1.0
+                    for middle in candidates
+                )
+                if blocked:
+                    continue
+                slots[lower]['coveredBy'].append(slots[cover]['id'])
+                slots[cover]['covers'].append(slots[lower]['id'])
     current = audit(hands[0]['name'])
     if current['side'] != 'front':
         raise ValueError('Opening hand must be a standard front card')

@@ -10,7 +10,7 @@ import { CardCompletionUI } from './CardCompletionUI';
 import { CardSpriteLoader } from './CardSpriteLoader';
 import { GameUiAction, GameUiActionType, GameUiNodeId, buildGamePageViewState, type GamePageViewState } from './GameUIContract';
 import { CardState, createCardMod } from './CardMod';
-import { parseOpeningStockMotion, type CardSound } from './GameVisualTypes';
+import { parseOpeningStockMotion, MISSED_MOVE_HINT_DURATION, type CardSound } from './GameVisualTypes';
 import { loadProfile, extensionsFor } from '../Registry';
 import type { CardBackgroundConfig, EconomyConfig } from '../base-shell/CatalogConfig';
 const { ccclass } = _decorator;
@@ -137,6 +137,7 @@ export class GamePageUI extends GamePresentation {
         await this.send('card.open');
     }
     private async loadCardSounds(enabled: boolean): Promise<void> {
+        if (!AudioClip || !AudioSource) return;
         const kinds: CardSound[] = ['deal', 'play', 'draw', 'undo'];
         let loaded: (AudioClip | null)[];
         try {
@@ -387,7 +388,7 @@ export class GamePageUI extends GamePresentation {
             const hintScope = scope.child();
             try {
                 // 提示只伴随本次抽牌；不等待摇摆结束，也不延长输入锁定。
-                this.showMissedMoveHint(result.missedSlotIds ?? [], hintScope);
+                if (result.missedSlotIds?.length) this.showMissedMoveHint(result.missedSlotIds, hintScope);
                 await this.animateBackupToCurrent(this.getTopBackupNode(core.stockRemainingCount + 1), result.cardName);
                 scope.check();
             } finally { hintScope.dispose(); }
@@ -395,7 +396,18 @@ export class GamePageUI extends GamePresentation {
         else if (result.kind === 'wild.cancel') await this.animateRollback({ kind: 'wild' }, core.getState(), core.currentCard!.cardName);
         // 付费备用牌已在按钮后方完整展示；领取时只让 afterRender 刷新并隐藏按钮，
         // 不再播放“从按钮新增卡牌”的飞牌动画。
-        else if (result.kind === 'addBackup') { this.playCardSound('deal'); /* afterRender 负责隐藏按钮并开放牌堆。 */ }
+        else if (result.kind === 'addBackup') {
+            this.playCardSound('deal');
+            const missedSlotIds = result.missedSlotIds ?? [];
+            if (missedSlotIds.length) {
+                const hintScope = scope.child();
+                try {
+                    this.showMissedMoveHint(missedSlotIds, hintScope);
+                    await this.animateOpeningFrameClock(MISSED_MOVE_HINT_DURATION, () => {});
+                    scope.check();
+                } finally { hintScope.dispose(); }
+            }
+        }
         else if (result.kind === 'rollback' && result.visual) {
             await Promise.all([this.animateRollback(result.visual, core.getState(), session.wildReady ? 'poker_wild' : core.currentCard!.cardName), this.animateProgressRestore(result.previousProgress, session.getViewState().progressCells)]);
         }

@@ -7,6 +7,7 @@ import {
 import { GamePageUI } from '../base-card/GamePageUI';
 import { CardLevelRepository } from '../base-card/CardLevelRepository';
 import { AvgPlayer } from '../base-avg/AvgPlayer';
+import { installGameAudioSilencer } from '../shared/GameAudioSilencer';
 import { TaskScope } from '../../foundation/Tasks';
 import { Runtime } from '../../foundation/Runtime';
 import type { Action } from '../../foundation/Contracts';
@@ -43,7 +44,10 @@ export class AppBootstrap extends Component {
     private coinGrantInFlight = false;
     private coinBallDrag: { id: number | null; x: number; y: number; nodeX: number; nodeY: number; moved: boolean } | null = null;
 
-    protected onLoad(): void { profiler.hideStats(); }
+    protected onLoad(): void {
+        installGameAudioSilencer();
+        profiler.hideStats();
+    }
     protected start(): void {
         void this.startWithUpdate().catch(error => {
             if (this.lifetime.cancelled) return;
@@ -274,6 +278,7 @@ export class AppBootstrap extends Component {
     }
     private applyPreferences(state:Readonly<CatalogState>):void {
         const scene=director.getScene();if(!scene)return;
+        if (!AudioSource) return;
         for(const source of scene.getComponentsInChildren(AudioSource)) {
             const music=/music|bgm/i.test(source.node.name);
             source.volume=(music?state.settings.music:state.settings.sound)?1:0;

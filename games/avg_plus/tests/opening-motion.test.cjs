@@ -1,6 +1,6 @@
 require('../tools/ts-loader.cjs');
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const {parseOpeningStockMotion,sampleOpeningStockMotion,buildOpeningDealSchedule,OPENING_DEAL_TIMING}=require('../assets/mods/base-card/GameVisualTypes.ts');
+const {parseOpeningStockMotion,sampleOpeningStockMotion,buildOpeningDealSchedule,OPENING_DEAL_TIMING,openingBoardDealFinishCap}=require('../assets/mods/base-card/GameVisualTypes.ts');
 const source=require('../assets/art/resources/config/card-opening-motion.json');
 const motion=parseOpeningStockMotion(source);
 test('the supplied 30 FPS clip drives a delayed curved chain and settles exactly at 1.6 seconds',()=>{
@@ -39,6 +39,6 @@ test('every current Figma board deals covered layers first and completes inside 
   const order=new Map(steps.map((step,index)=>[step.slotId,index]));
   for(const slot of level.slots)for(const covered of slot.covers)assert.ok(order.get(covered)<order.get(slot.id),`${file}: ${covered} must enter before ${slot.id}`);
   const finish=steps.at(-1).launchTime+OPENING_DEAL_TIMING.cardDuration+OPENING_DEAL_TIMING.flipHalfDuration*2;
-  assert.ok(finish<=1.1+1e-9);assert.ok(finish<1.5);
+  assert.ok(finish<=openingBoardDealFinishCap(steps.length)+1e-9);
  }
 });

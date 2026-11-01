@@ -16,6 +16,7 @@
 
 import argparse
 import json
+import math
 import re
 import sys
 import tempfile
@@ -292,16 +293,68 @@ def rects_overlap(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return bx0 < ax1 and ax0 < bx1 and by0 < ay1 and ay0 < by1
 
 
+def polygon(slot: Dict[str, Any]) -> List[Tuple[float, float]]:
+    angle = math.radians(slot["rotation"])
+    cos, sin = math.cos(angle), math.sin(angle)
+    half_w, half_h = slot["width"] / 2, slot["height"] / 2
+    corners = [(-half_w, -half_h), (half_w, -half_h), (half_w, half_h), (-half_w, half_h)]
+    return [(slot["x"] + x * cos - y * sin, slot["y"] + x * sin + y * cos) for x, y in corners]
+
+
+def intersection_area(subject: List[Tuple[float, float]], clip: List[Tuple[float, float]]) -> float:
+    result = subject
+    for index in range(len(clip)):
+        a, b = clip[index], clip[(index + 1) % len(clip)]
+        source, result = result, []
+        if not source:
+            return 0.0
+
+        def side(point: Tuple[float, float]) -> float:
+            return (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
+
+        previous = source[-1]
+        for current in source:
+            sp, sc = side(previous), side(current)
+            if (sp >= 0) != (sc >= 0):
+                t = sp / (sp - sc)
+                result.append((
+                    previous[0] + t * (current[0] - previous[0]),
+                    previous[1] + t * (current[1] - previous[1]),
+                ))
+            if sc >= 0:
+                result.append(current)
+            previous = current
+    return abs(sum(
+        a[0] * b[1] - a[1] * b[0]
+        for a, b in zip(result, result[1:] + result[:1])
+    )) / 2
+
+
 def compute_covered_by(slots: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for slot in slots:
         slot["coveredBy"] = []
         slot["covers"] = []
-    for i in range(len(slots)):
-        for j in range(i + 1, len(slots)):
-            if rects_overlap(slots[i], slots[j]):
-                upper, lower = (slots[j], slots[i]) if slots[j]["zIndex"] > slots[i]["zIndex"] else (slots[i], slots[j])
-                upper["covers"].append(lower["id"])
-                lower["coveredBy"].append(upper["id"])
+    polygons = [polygon(s) for s in slots]
+    for lower in range(len(slots)):
+        candidates: List[int] = []
+        for upper in range(len(slots)):
+            if slots[upper]["zIndex"] <= slots[lower]["zIndex"]:
+                continue
+            if intersection_area(polygons[lower], polygons[upper]) > 1.0:
+                candidates.append(upper)
+        candidates.sort(key=lambda index: slots[index]["zIndex"])
+        for upper in candidates:
+            blocked = any(
+                slots[middle]["zIndex"] > slots[lower]["zIndex"]
+                and slots[middle]["zIndex"] < slots[upper]["zIndex"]
+                and intersection_area(polygons[lower], polygons[middle]) > 1.0
+                for middle in candidates
+            )
+            if blocked:
+                continue
+            upper_slot, lower_slot = slots[upper], slots[lower]
+            lower_slot["coveredBy"].append(upper_slot["id"])
+            upper_slot["covers"].append(lower_slot["id"])
     return slots
 
 

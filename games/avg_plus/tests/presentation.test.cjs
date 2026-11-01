@@ -4,7 +4,7 @@ const {test}=require('node:test'), assert=require('node:assert/strict'),Module=r
 const originalLoad=Module._load;
 Module._load=function(id,...args){if(id==='cc')return {_decorator:{ccclass:()=>value=>value},Component:class{constructor(){this.node={isValid:true}}},tween:()=>({stopped:false,stop(){this.stopped=true}})};return originalLoad.call(this,id,...args)};
 const {PresentationComponent}=require('../assets/mods/shared/PresentationComponent.ts');
-const {boardFlightAngle,buildOpeningDealSchedule,openingBoardLaunchInterval,buildMissedMoveSwayKeyframes,stableVisibleBackupCardOffsets,OPENING_DEAL_POSITION_EASING,OPENING_DEAL_TIMING}=require('../assets/mods/base-card/GameVisualTypes.ts');
+const {boardFlightAngle,buildOpeningDealSchedule,openingBoardLaunchInterval,openingBoardDealFinishTime,openingBoardDealFinishCap,buildMissedMoveSwayKeyframes,stableVisibleBackupCardOffsets,OPENING_DEAL_POSITION_EASING,OPENING_DEAL_TIMING}=require('../assets/mods/base-card/GameVisualTypes.ts');
 const {visibleBackupCardCount}=require('../assets/mods/base-card/GameUIContract.ts');
 Module._load=originalLoad;
 test('paid backup entry previews the five cards it unlocks',()=>{
@@ -36,7 +36,9 @@ test('opening deal sends lower layers first, then scans each layer left-to-right
  assert.deepEqual(schedule.map(step=>step.slotId),['top-left','bottom-left','bottom-right','top-right','middle']);
  assert.deepEqual(schedule.map(step=>step.layer),[0,0,0,1,1]);
  assert.deepEqual(schedule.map(step=>step.row),[0,1,1,0,1]);
- assert.deepEqual(schedule.map(step=>step.launchTime),[0,.12,.24,.36,.48]);
+ schedule.map(step=>step.launchTime).forEach((time,index)=>{
+  assert.ok(Math.abs(time-index*0.14)<1e-9,`launch ${index}`);
+ });
 });
 test('opening deal rejects cyclic cover relationships',()=>{
  assert.throws(()=>buildOpeningDealSchedule([
@@ -44,10 +46,23 @@ test('opening deal rejects cyclic cover relationships',()=>{
   {id:'right',x:10,y:0,covers:['left']},
  ]),/遮挡关系存在循环/);
 });
-test('opening falls linearly and adapts its stagger to finish large boards within 1.5 seconds',()=>{
+test('opening board landing squashes, stretches, and settles angle to Figma',()=>{
+ const {openingBoardMotionProgress,openingBoardScaleMultiplier,openingBoardAngleAtProgress,OPENING_BOARD_ENTRY}=require('../assets/mods/base-card/GameVisualTypes.ts');
+ assert.equal(openingBoardScaleMultiplier(0),OPENING_BOARD_ENTRY.squashX);
+ assert.equal(openingBoardScaleMultiplier(1),1);
+ assert.ok(openingBoardScaleMultiplier(0.25)>OPENING_BOARD_ENTRY.squashX);
+ let peak=0;for(let i=0;i<=100;i++)peak=Math.max(peak,openingBoardScaleMultiplier(i/100));
+ assert.ok(peak>=OPENING_BOARD_ENTRY.stretchX-0.01);
+ assert.equal(openingBoardAngleAtProgress(12,0),12+OPENING_BOARD_ENTRY.entryTiltDegrees);
+ assert.equal(openingBoardAngleAtProgress(12,1),12);
+ assert.ok(openingBoardMotionProgress(0.5)>0.5);
+ assert.equal(openingBoardMotionProgress(1),1);
+});
+test('opening falls with eased motion and adapts its stagger to finish large boards within 1.5 seconds',()=>{
  assert.equal(OPENING_DEAL_POSITION_EASING,'linear');
  assert.deepEqual(OPENING_DEAL_TIMING,{
-  boardDuration:1.1,cardDuration:0.24,maximumLaunchInterval:.12,
+  boardDuration:1.32,boardHardCap:1.48,rhythmicHardCap:1.9,cardDuration:0.30,maximumLaunchInterval:0.14,
+  minimumLaunchInterval:0.095,rhythmicCardCount:16,
   currentDrawDelay:0.2,currentDrawDuration:0.18,flipHalfDuration:0.07,
  });
  const schedule=buildOpeningDealSchedule([
@@ -58,8 +73,8 @@ test('opening falls linearly and adapts its stagger to finish large boards withi
  const interval=openingBoardLaunchInterval(schedule.length);
  assert.deepEqual(schedule.map(step=>step.launchTime),schedule.map((_,i)=>i*interval));
  for(const count of [1,11,19,40,51]){
-  const end=(count-1)*openingBoardLaunchInterval(count)+OPENING_DEAL_TIMING.cardDuration+OPENING_DEAL_TIMING.flipHalfDuration*2;
-  assert.ok(end<=1.1+1e-9);assert.ok(end<1.5);
+  const end=openingBoardDealFinishTime(count);
+  assert.ok(end<=openingBoardDealFinishCap(count)+1e-9,String(count));
  }
 });
 test('missed-move hint completes four left-right sways in exactly one second',()=>{
@@ -98,6 +113,13 @@ test('JSON levels retain card geometry and declare an area containing every rota
    assert.ok(Math.abs(slot.y)+ry<=level.designSize.height/2,`${level.levelId}/${slot.id} exceeds vertical layout`);
   }
  }
+});
+test('optional visuals swallow cancellation instead of rejecting',async()=>{
+ const view=new PresentationComponent();
+ view.runOptionalVisual((async()=>{const check=view.visualCheckpoint();await Promise.resolve();view.cancelVisuals();check();})());
+ await new Promise(resolve=>setImmediate(resolve));
+ await new Promise(resolve=>setImmediate(resolve));
+ view.onDestroy();
 });
 test('a late asset continuation cannot mutate the presentation after cancellation',async()=>{
  const view=new PresentationComponent();let resolveAsset;let writes=0;

@@ -1,4 +1,4 @@
-import { Animation, Asset, AssetManager, assetManager, instantiate, JsonAsset, Node, Prefab, resources, Sprite, SpriteFrame, tween, UITransform, UIOpacity, Vec3 } from 'cc';
+import { Asset, AssetManager, assetManager, instantiate, JsonAsset, Node, Prefab, resources, Sprite, SpriteFrame, tween, UITransform, UIOpacity, Vec3 } from 'cc';
 import { EffectConfig, EffectDefinition, EffectDomain, EMPTY_EFFECT_CONFIG, effectsFor, parseEffectConfig } from './EffectConfig';
 
 /** Owns only temporary visuals. No access to rules, wallet, history or progression. */
@@ -129,11 +129,8 @@ export class EffectPlayer {
             this.afterInsert?.();
             try {
                 await this.animate(node, delay + duration, done => {
-                    const sequence = tween(node).delay(delay).call(() => {
-                        node.active = true;
-                        const animation = node.getComponent(Animation);
-                        if (animation && (fx.clip || animation.defaultClip)) animation.play(fx.clip);
-                    }).delay(duration).call(done).start();
+                    const sequence = tween(node).delay(delay).call(() => { node.active = true; })
+                        .delay(duration).call(done).start();
                     return () => sequence.stop();
                 });
             } finally { this.spawned.delete(node); if (node.isValid) node.destroy(); }

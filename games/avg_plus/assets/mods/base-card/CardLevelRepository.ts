@@ -1,4 +1,5 @@
 import { JsonAsset, resources } from 'cc';
+import { applyDirectCoverGraph } from './CardCoverGeometry';
 import { CardLevelCurrentCardDefinition, CardLevelDefinition, CardLevelFigmaCardAudit, CardLevelSlotDefinition } from './CardLevelTypes';
 
 const CARD_LEVEL_ROOT = 'config/card-levels';
@@ -95,15 +96,7 @@ export class CardLevelRepository {
         }
 
         const slotIds = new Set<string>();
-        const decks = level.deckCount ?? 1;
-        if (!Number.isInteger(decks) || decks < 1 || decks > 4) throw new Error(`[CardLevelRepository] ${expectedLevelId} 牌副数量非法。`);
-        if (level.initialStockCount !== undefined && (!Number.isSafeInteger(level.initialStockCount) || level.initialStockCount < 0)) {
-            throw new Error(`[CardLevelRepository] ${expectedLevelId} 初始备用牌数量必须是非负安全整数。`);
-        }
-        if (level.portraitLayout !== undefined && (!this.isRecord(level.portraitLayout) || !Number.isFinite(level.portraitLayout.currentCardX) || Math.abs(level.portraitLayout.currentCardX) > 500)) {
-            throw new Error(`[CardLevelRepository] ${expectedLevelId} 竖屏操作行位置非法。`);
-        }
-        if (level.portraitLayout?.stockAnchor !== undefined && !['left','right'].includes(level.portraitLayout.stockAnchor)) throw new Error(`[CardLevelRepository] ${expectedLevelId} 备用牌锚点非法。`);
+        const fixedCards = new Set<string>();
 
         for (const slot of level.slots) {
             this.validateSlot(expectedLevelId, slot);
@@ -113,15 +106,18 @@ export class CardLevelRepository {
             }
 
             slotIds.add(slot.id);
+            if (slot.figmaCard.side === 'front') {
+                const name = slot.figmaCard.assetName;
+                if (fixedCards.has(name)) {
+                    throw new Error(`[CardLevelRepository] ${expectedLevelId} / ${slot.id} 指定了重复固定牌：${name}`);
+                }
+                fixedCards.add(name);
+            }
         }
 
+        applyDirectCoverGraph(level.slots);
+
         this.validateCurrentCard(expectedLevelId, level);
-        const fixed = new Set<string>();
-        for (const card of [...level.slots.map(s => s.figmaCard), ...(level.currentCard ? [level.currentCard.figmaCard] : [])]) {
-            if (card.side !== 'front') continue;
-            if (fixed.has(card.assetName)) throw new Error(`[CardLevelRepository] ${expectedLevelId} 指定了重复固定牌：${card.assetName}`);
-            fixed.add(card.assetName);
-        }
 
         for (const slot of level.slots) {
             for (const coveredBy of slot.coveredBy) {

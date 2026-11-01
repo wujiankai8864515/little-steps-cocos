@@ -3,9 +3,38 @@ export interface UndoVisual {
     readonly slotId?: string;
     readonly cardName?: string;
     readonly usedWild?: boolean;
+    readonly revealedSlotIds?: readonly string[];
 }
 
 export type CardSound = 'deal' | 'play' | 'draw' | 'undo';
+
+/** 消除牌飞向当前位（参考录屏：143–188 帧 @60fps，共 45 帧 ≈ 0.75s）。 */
+export const BOARD_CARD_FLY_DURATION = 0.75;
+
+/** 回撤表现：盖牌与飞回同时结束；多张盖牌时延后开飞以对齐终点。 */
+export const ROLLBACK_TIMING = {
+    /** 与 animateCardFlipToBack 两段 scale 时长之和一致。 */
+    flipBackDurationPerCard: 0.32,
+    flyDuration: 0.36,
+} as const;
+
+export function rollbackFlipBackTotalDuration(revealedCount: number): number {
+    if (!Number.isFinite(revealedCount) || revealedCount <= 0) return 0;
+    return revealedCount * ROLLBACK_TIMING.flipBackDurationPerCard;
+}
+
+/** 使用默认飞回时长，并与盖牌总时长对齐终点。 */
+export function rollbackFlyDurationForRevealCount(revealedCount: number): number {
+    const totalFlip = rollbackFlipBackTotalDuration(revealedCount);
+    if (totalFlip <= 0) return ROLLBACK_TIMING.flyDuration;
+    return Math.min(ROLLBACK_TIMING.flyDuration, totalFlip);
+}
+
+export function rollbackFlyDelayForRevealCount(revealedCount: number): number {
+    const totalFlip = rollbackFlipBackTotalDuration(revealedCount);
+    const flyDuration = rollbackFlyDurationForRevealCount(revealedCount);
+    return Math.max(0, totalFlip - flyDuration);
+}
 
 export interface OpeningDealSlot {
     readonly id: string;
@@ -27,23 +56,51 @@ export interface MissedMoveSwayKeyframe {
 }
 
 /**
- * 场上牌共用累计时间轴，按牌数压缩错峰间隔；包含翻面在内不超过 1.5 秒。
+ * 场上牌共用累计时间轴：小牌阵优先「一张一张」错峰，大牌阵仍压在 hardCap 内。
  */
 export const OPENING_DEAL_TIMING = {
-    boardDuration: 1.1,
-    cardDuration: 0.24,
-    maximumLaunchInterval: 0.12,
+    boardDuration: 1.32,
+    /** 大牌阵（> rhythmicCardCount）发牌段上限。 */
+    boardHardCap: 1.48,
+    /** 中小牌阵允许更长的逐张错峰，便于看出发牌节奏。 */
+    rhythmicHardCap: 1.9,
+    cardDuration: 0.30,
+    maximumLaunchInterval: 0.14,
+    minimumLaunchInterval: 0.095,
+    rhythmicCardCount: 16,
     currentDrawDelay: 0.2,
     currentDrawDuration: 0.18,
     flipHalfDuration: 0.07,
 } as const;
 
-/** 从整段动画的累计时间计算已到期的发牌数，第一张在时间零发出。 */
 export function openingBoardLaunchInterval(total: number): number {
     if (total <= 1) return 0;
-    return Math.min(OPENING_DEAL_TIMING.maximumLaunchInterval,
-        (OPENING_DEAL_TIMING.boardDuration - OPENING_DEAL_TIMING.cardDuration
-            - OPENING_DEAL_TIMING.flipHalfDuration * 2) / (total - 1));
+    const flipBudget = OPENING_DEAL_TIMING.flipHalfDuration * 2;
+    const spread = OPENING_DEAL_TIMING.boardDuration
+        - OPENING_DEAL_TIMING.cardDuration - flipBudget;
+    const fit = spread / (total - 1);
+    const capped = Math.min(OPENING_DEAL_TIMING.maximumLaunchInterval, fit);
+    if (total <= OPENING_DEAL_TIMING.rhythmicCardCount) {
+        return Math.max(OPENING_DEAL_TIMING.minimumLaunchInterval, capped);
+    }
+    const hardSpread = OPENING_DEAL_TIMING.boardHardCap
+        - OPENING_DEAL_TIMING.cardDuration - flipBudget;
+    const hardFit = hardSpread / (total - 1);
+    return Math.min(OPENING_DEAL_TIMING.maximumLaunchInterval, hardFit);
+}
+
+export function openingBoardDealFinishCap(total: number): number {
+    return total <= OPENING_DEAL_TIMING.rhythmicCardCount
+        ? OPENING_DEAL_TIMING.rhythmicHardCap
+        : OPENING_DEAL_TIMING.boardHardCap;
+}
+
+/** 最后一张起飞到明牌翻面结束的理论时长。 */
+export function openingBoardDealFinishTime(total: number): number {
+    if (total <= 0) return 0;
+    const flipBudget = OPENING_DEAL_TIMING.flipHalfDuration * 2;
+    return (total - 1) * openingBoardLaunchInterval(total)
+        + OPENING_DEAL_TIMING.cardDuration + flipBudget;
 }
 
 export function dueOpeningLaunchCount(elapsed: number, total: number): number {
@@ -54,8 +111,47 @@ export function dueOpeningLaunchCount(elapsed: number, total: number): number {
     return Math.min(count, Math.floor((elapsed + 1e-9) / interval) + 1);
 }
 
-/** 场上牌直接落位，不越过终点，不回弹。 */
+/** 场上牌落位：位置用 ease-out，横向 squash→stretch→1，角度自额外倾角收束到 Figma。 */
+export const OPENING_BOARD_ENTRY = {
+    entryTiltDegrees: 18,
+    squashX: 0.58,
+    stretchX: 1.12,
+    squashStretchPivot: 0.42,
+} as const;
+
+/** @deprecated 保留常量供旧测试引用；实际落位进度见 openingBoardMotionProgress。 */
 export const OPENING_DEAL_POSITION_EASING = 'linear' as const;
+
+function smoothStep01(value: number): number {
+    const t = Math.max(0, Math.min(1, value));
+    return t * t * (3 - 2 * t);
+}
+
+/** 落位位移进度：末段减速，避免线性落点显得生硬。 */
+export function openingBoardMotionProgress(linearProgress: number): number {
+    const t = Math.max(0, Math.min(1, linearProgress));
+    const inverse = 1 - t;
+    return 1 - inverse * inverse * inverse;
+}
+
+/** 相对 Figma 终态宽度的横向 scale 乘数：压缩 → 拉伸 → 1。 */
+export function openingBoardScaleMultiplier(linearProgress: number): number {
+    const motion = openingBoardMotionProgress(linearProgress);
+    const { squashX, stretchX, squashStretchPivot } = OPENING_BOARD_ENTRY;
+    if (motion <= squashStretchPivot) {
+        const local = motion / squashStretchPivot;
+        return squashX + (stretchX - squashX) * smoothStep01(local);
+    }
+    const local = (motion - squashStretchPivot) / (1 - squashStretchPivot);
+    return stretchX + (1 - stretchX) * smoothStep01(local);
+}
+
+/** 自 entryTilt 收束到 Figma 终态角；旋转 easing 与消除飞牌一致。 */
+export function openingBoardAngleAtProgress(finalAngle: number, linearProgress: number): number {
+    const t = Math.max(0, Math.min(1, linearProgress));
+    const settle = cubicBezierProgress(t);
+    return finalAngle + OPENING_BOARD_ENTRY.entryTiltDegrees * (1 - settle);
+}
 
 /** 每条轨迹依次为视频帧、相对最终位置 X/Y（像素）、顺时针转角。 */
 export type OpeningStockSample = readonly [number, number, number, number];

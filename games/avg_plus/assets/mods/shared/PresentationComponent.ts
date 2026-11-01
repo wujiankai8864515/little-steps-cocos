@@ -1,9 +1,13 @@
 import { _decorator, Component, Node, Sprite, UIOpacity, Tween, tween } from 'cc';
 import { Cancelled } from '../../foundation/Tasks';
+import { installGameAudioSilencer } from './GameAudioSilencer';
 const { ccclass } = _decorator;
 /** Lifetime management shared by the existing hand-authored animations. */
 @ccclass('PresentationComponent')
 export class PresentationComponent extends Component {
+    protected onLoad(): void {
+        installGameAudioSilencer();
+    }
     private visualGeneration = 0;
     /** Capture before awaiting; a stopped/previous presentation cannot touch the next scene. */
     protected visualCheckpoint(): () => void {
@@ -68,6 +72,13 @@ export class PresentationComponent extends Component {
         for (const finish of Array.from(this.visualWaits)) finish();
         for (const item of this.visualTweens) item.stop();
         this.visualTweens.clear();
+    }
+    /** 不阻塞主流程的装饰动画；表现代次切换时静默结束，避免 unhandled rejection。 */
+    protected runOptionalVisual(work: Promise<unknown>): void {
+        void work.catch((error: unknown) => {
+            if (error instanceof Cancelled) return;
+            console.error('[Presentation]', error);
+        });
     }
     protected onDestroy(): void { this.cancelVisuals(); }
 }

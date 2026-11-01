@@ -24,7 +24,7 @@ import {
     Widget,
 } from 'cc';
 import { CardLevelRepository } from './CardLevelRepository';
-import type { TaskScope } from '../../foundation/Tasks';
+import { Cancelled, type TaskScope } from '../../foundation/Tasks';
 import type { CardLevelDefinition } from './CardLevelTypes';
 import { CardSpriteLoader } from './CardSpriteLoader';
 import {
@@ -60,13 +60,20 @@ import {
 } from './CardShadowFollower';
 import {
     boardFlightAngle,
+    BOARD_CARD_FLY_DURATION,
     buildMissedMoveSwayKeyframes,
     buildOpeningDealSchedule,
     dueOpeningLaunchCount,
     openingBoardLaunchInterval,
+    openingBoardAngleAtProgress,
+    openingBoardMotionProgress,
+    openingBoardScaleMultiplier,
     sampleOpeningStockMotion,
     stableVisibleBackupCardOffsets,
     OPENING_DEAL_TIMING,
+    ROLLBACK_TIMING,
+    rollbackFlyDelayForRevealCount,
+    rollbackFlyDurationForRevealCount,
     type CardSound,
     type UndoVisual,
     type OpeningStockMotion,
@@ -74,8 +81,6 @@ import {
 
 const { ccclass } = _decorator;
 const FLY_DURATION = 0.36;
-// 参考录屏逐帧测得：第 143 帧起飞、第 188 帧落下，共 45 帧（60fps）。
-const BOARD_CARD_FLY_DURATION = 0.75;
 const BOARD_CARD_ARC_HEIGHT = CARD_SHADOW_MAX_HEIGHT;
 const BOARD_CARD_FULL_TURN = 360;
 const PAID_ACTION_ENTRY_DURATION = 0.82;
@@ -254,12 +259,14 @@ export class GamePresentation extends PresentationComponent {
             this._level?.portraitLayout?.stockAnchor,
         );
         const firstVisible = this._level?.portraitLayout?.stockAnchor === 'right' ? Math.max(0, cards.length - visibleCount) : 0;
+        const backupShadowIndex = firstVisible;
         cards.forEach((child, index) => {
             child.active = index >= firstVisible && index < firstVisible + visibleCount;
             if (child.active) {
                 const shadow = this.ensureCardShadow(child);
                 shadow.setSimulatedHeight(0);
-                shadow.setVisible(!concealed);
+                // 整叠备用牌共用底牌阴影，避免多张牌背阴影叠成又宽又厚的块。
+                shadow.setVisible(!concealed && index === backupShadowIndex);
                 const base = basePositions[index];
                 child.setPosition(stableOffsets[index - firstVisible], base.y, base.z);
                 shadow.syncNow();
@@ -319,7 +326,7 @@ export class GamePresentation extends PresentationComponent {
         return Boolean(matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     }
 
-    /** 场上牌线性错峰落位；备用牌按参考视频的整条牌链轨迹独立入场。 */
+    /** 场上牌错峰落位（参考视频 2：横向 squash→stretch、额外倾角收束）；备用牌按参考视频轨迹独立入场。 */
     protected async animateOpeningDeal(view: Readonly<GamePageViewState>): Promise<void> {
         const checkVisual = this.visualCheckpoint();
         const content = this.findNode(GameUiNodeId.Board);
@@ -482,14 +489,16 @@ export class GamePresentation extends PresentationComponent {
         scale: Readonly<Vec3>,
         duration: number,
     ): Promise<void> {
-        const start = node.position.clone(), startAngle = node.angle;
-        node.setScale(scale.x, scale.y, scale.z);
+        const start = node.position.clone();
+        node.angle = openingBoardAngleAtProgress(angle, 0);
         await this.animateOpeningFrameClock(duration, elapsed => {
-            const progress = elapsed / duration;
-            node.setPosition(start.x + (position.x - start.x) * progress,
-                start.y + (position.y - start.y) * progress, start.z + (position.z - start.z) * progress);
-            node.angle = startAngle + (angle - startAngle) * progress;
-            this.cardShadowFor(node)?.setSimulatedHeight(BOARD_CARD_ARC_HEIGHT * (1 - progress));
+            const linear = duration > 0 ? elapsed / duration : 1;
+            const motion = openingBoardMotionProgress(linear);
+            node.setPosition(start.x + (position.x - start.x) * motion,
+                start.y + (position.y - start.y) * motion, start.z + (position.z - start.z) * motion);
+            node.angle = openingBoardAngleAtProgress(angle, linear);
+            node.setScale(scale.x * openingBoardScaleMultiplier(linear), scale.y, scale.z);
+            this.cardShadowFor(node)?.setSimulatedHeight(BOARD_CARD_ARC_HEIGHT * (1 - motion));
         });
     }
 
@@ -953,7 +962,7 @@ export class GamePresentation extends PresentationComponent {
         // 飞牌落下的同一帧就替换旧当前牌，之后的统一重绘不会闪回旧牌面。
         const currentSprite = current.getComponent(Sprite);
         if (currentSprite && arrivedFrame) currentSprite.spriteFrame = arrivedFrame;
-        await this.animateCardArrival(current);
+        this.runOptionalVisual(this.animateCardArrival(current));
         checkVisual();
     }
 
@@ -985,8 +994,14 @@ export class GamePresentation extends PresentationComponent {
             paint.close(); paint.fill();
             this.visualTween(star).to(.22, {position: new Vec3(x * 1.3, y * 1.25, 0), scale: new Vec3(.2, .2, 1)}, {easing: 'quadOut'}).start();
         }
-        await this.waitForVisual(done => this.visualTween(alpha).to(.22, {opacity: 0}, {easing: 'quadIn'}).call(done).start());
-        checkpoint(); root.destroy();
+        try {
+            await this.waitForVisual(done => this.visualTween(alpha).to(.22, {opacity: 0}, {easing: 'quadIn'}).call(done).start());
+            checkpoint();
+        } catch (error) {
+            if (!(error instanceof Cancelled)) throw error;
+        } finally {
+            if (root.isValid) root.destroy();
+        }
     }
 
     /** 消除牌以固定时长沿抛物线落下，并以当前牌中线决定单圈旋转方向。 */
@@ -1180,6 +1195,28 @@ export class GamePresentation extends PresentationComponent {
         checkVisual();
     }
 
+    /** 出牌翻面的逆过程：正面缩窄换牌背再展开。 */
+    protected async animateCardFlipToBack(node: Node, delay = 0): Promise<void> {
+        const checkVisual = this.visualCheckpoint();
+        const sprite = node.getComponent(Sprite);
+        if (!sprite) return;
+        const backFrame = await CardSpriteLoader.loadSpriteFrame('poker_back_01');
+        checkVisual();
+        const originalScale = node.scale.clone();
+        await this.waitForVisual((resolve) => {
+            this.visualTween(node)
+                .delay(delay)
+                .to(0.14, {
+                    scale: new Vec3(0.035, originalScale.y * 1.03, originalScale.z),
+                }, { easing: 'quadIn' })
+                .call(() => { sprite.spriteFrame = backFrame; })
+                .to(0.18, { scale: originalScale }, { easing: 'backOut' })
+                    .call(() => resolve())
+                .start();
+        });
+        checkVisual();
+    }
+
     protected async animateCurrentCardFlip(cardName: string): Promise<void> {
         const checkVisual = this.visualCheckpoint();
         const current = this.findNode(GameUiNodeId.CurrentCard);
@@ -1214,15 +1251,23 @@ export class GamePresentation extends PresentationComponent {
             ?? this.findNode(GameUiNodeId.Wild);
         const current = this.findNode(GameUiNodeId.CurrentCard);
         if (!wildIcon || !current) return;
-        const flying = this.createFlyingVisual(wildIcon, 'wildToCurrent');
-        if (!flying) return;
         const arrivedFrame = await CardSpriteLoader.loadSpriteFrame('poker_wild');
         checkVisual();
+        const flying = this.createFlyingVisual(wildIcon, 'wildToCurrent');
+        if (!flying) return;
         const flyingSprite = flying.getComponent(Sprite);
         if (flyingSprite) flyingSprite.spriteFrame = arrivedFrame;
         flying.setScale(0.78, 0.78, 1);
-        await this.tweenFlyingNode(flying, current, 0.42, 'backOut', 18);
+        await this.slideRollbackVisual(
+            flying,
+            this.rootPositionOf(current),
+            this.targetScaleFor(flying, current),
+            18,
+            FLY_DURATION,
+            'linear',
+        );
         checkVisual();
+        this.destroyFlyingVisual(flying);
         const currentSprite = current.getComponent(Sprite);
         if (currentSprite) currentSprite.spriteFrame = arrivedFrame;
     }
@@ -1308,8 +1353,21 @@ export class GamePresentation extends PresentationComponent {
         const wildReturn = visual.kind === 'board' && visual.usedWild
             ? this.createFlyingVisual(current, 'rollbackWild') : null;
         try {
-            // 副本保存被撤动作的牌；锚点立即恢复真正的当前牌，不把万能牌混入备用牌。
+            // 先恢复锚点当前牌，避免与盖牌/飞牌并行时锚点仍显示被撤动作。
             await this.replaceCurrentCardBeforeRollback(current, restoredCurrentCardName);
+            checkVisual();
+            const revealedCount = visual.kind === 'board' ? visual.revealedSlotIds?.length ?? 0 : 0;
+            const syncFlyDuration = rollbackFlyDurationForRevealCount(revealedCount);
+            const flipBackTask = revealedCount > 0 ? (async () => {
+                const content = this.findNode(GameUiNodeId.Board);
+                for (const slotId of [...visual.revealedSlotIds!].reverse()) {
+                    const node = content?.getChildByName(slotId);
+                    if (node) await this.animateCardFlipToBack(node, 0);
+                    checkVisual();
+                }
+            })() : Promise.resolve();
+            const flyDelay = rollbackFlyDelayForRevealCount(revealedCount);
+            if (flyDelay > 0) await this.animateOpeningFrameClock(flyDelay, () => {});
             checkVisual();
             const flights: Promise<void>[] = [];
             if (wildReturn) {
@@ -1322,20 +1380,29 @@ export class GamePresentation extends PresentationComponent {
                     const targetWorld = this.boardSlotWorldPosition(visual.slotId);
                     const definition = this._level?.slots.find(slot => slot.id === visual.slotId);
                     if (targetWorld) flights.push(this.slideRollbackVisual(flying, this.worldToRoot(targetWorld),
-                        this.boardSlotScaleFor(flying, visual.slotId), definition?.rotation ?? 0));
+                        this.boardSlotScaleFor(flying, visual.slotId), definition?.rotation ?? 0, syncFlyDuration));
                 } else if (visual.kind === 'stock') {
                     const target = this.getTopBackupNode(restored.stockRemainingCount);
-                    const frame = await CardSpriteLoader.loadSpriteFrame('poker_back_01');
-                    checkVisual();
-                    flying.getComponent(Sprite)!.spriteFrame = frame;
-                    if (target) flights.push(this.slideRollbackVisual(flying, this.rootPositionOf(target), this.targetScaleFor(flying, target)));
+                    if (target) {
+                        flights.push((async () => {
+                            await this.animateCardFlipToBack(flying, 0);
+                            checkVisual();
+                            await this.slideRollbackVisual(
+                                flying,
+                                this.rootPositionOf(target),
+                                this.targetScaleFor(flying, target),
+                                0,
+                                syncFlyDuration,
+                            );
+                        })());
+                    }
                 }
             }
             const returningWild = isWild ? flying : wildReturn;
             const wildTarget = this.findNode(GameUiNodeId.Wild)?.getChildByName('icon') ?? this.findNode(GameUiNodeId.Wild);
             if (returningWild && wildTarget) flights.push(this.slideRollbackVisual(returningWild,
-                this.rootPositionOf(wildTarget), this.targetScaleFor(returningWild, wildTarget)));
-            await Promise.all(flights);
+                this.rootPositionOf(wildTarget), this.targetScaleFor(returningWild, wildTarget), 0, syncFlyDuration));
+            await Promise.all([flipBackTask, ...flights]);
             checkVisual();
         } finally {
             if (flying) this.destroyFlyingVisual(flying);
@@ -1343,14 +1410,20 @@ export class GamePresentation extends PresentationComponent {
         }
     }
 
-    /** 仅直线缓动平移和尺寸匹配，不倒放出牌曲线，不翻面或整圈旋转。 */
-    protected async slideRollbackVisual(flying: Node, position: Vec3, scale: Vec3, angle = 0): Promise<void> {
+    /** 直线平移、缩放与转角同步插值，不倒放出牌曲线。 */
+    protected async slideRollbackVisual(
+        flying: Node,
+        position: Vec3,
+        scale: Vec3,
+        angle = 0,
+        duration: number = ROLLBACK_TIMING.flyDuration,
+        easing: TweenEasing = 'sineInOut',
+    ): Promise<void> {
         const checkVisual = this.visualCheckpoint();
-        flying.angle = angle;
         this.cardShadowFor(flying)?.setSimulatedHeight(0);
         await this.waitForVisual(resolve => {
             this.visualTween(flying)
-                .to(0.28, { position, scale }, { easing: 'quadInOut' })
+                .to(duration, { position, scale, angle }, { easing })
                 .call(() => resolve())
                 .start();
         });

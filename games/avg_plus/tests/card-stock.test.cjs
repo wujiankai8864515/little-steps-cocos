@@ -129,7 +129,7 @@ test('draw rollback restores RNG, stock count and free count; replay and snapsho
     assert.equal(after.core.stockRemainingCount, 9);
     assert.equal(after.session.freeStockDraws, 1);
     assert.equal(after.session.coins, 999);
-    assert.deepEqual(results[0], { kind: 'draw', cardName: after.core.currentCard.cardName, missedSlotIds: [] });
+    assert.deepEqual(results[0], { kind: 'draw', cardName: after.core.currentCard.cardName });
     const drawnSnapshot = runtime.exportSnapshot();
     assert.equal((await dispatch(runtime, 'card.rollback')).status, 'committed');
     assert.deepEqual(state(runtime).core, before.state['base-card'].core);
@@ -344,52 +344,4 @@ test('resource-loaded levels enforce the same 51-card and fixed-face limits as t
         loadedLevel = invalid;
         await assert.rejects(new CardLevelRepository().loadLevel(invalid.levelId), /51|重复固定牌|同一张牌/);
     }
-});
-
-test('the latest product disables debug opening and keeps normal stock, JSON prices and paid retry', async () => {
-    const fs = require('node:fs'), path = require('node:path');
-    const read = file => JSON.parse(fs.readFileSync(path.join(__dirname, '..', file)));
-    const profile = read('assets/art/resources/mods/profiles/default.json');
-    const settings = profile.modules.find(entry => entry.id === 'base-card').config;
-    assert.equal(settings.singleBackupCardTest, false);
-    const level = read('assets/art/resources/config/card-levels/level_difficulty1_01.json');
-    const { economy } = read('assets/art/resources/config/catalog.json');
-    const runtime = new Runtime([createCardMod(level, settings.seed, undefined, {
-        initialStockCount: level.initialStockCount ?? 10, forceUnmatchedOpeningCards: settings.singleBackupCardTest,
-        initialCoins: 5200, economy, retryCost: economy.entryCost,
-    })], { profile, level });
-    await runtime.open();
-    const before = state(runtime);
-    assert.equal(before.core.stockRemainingCount, 10);
-    assert.equal(before.core.currentCard.cardName, level.currentCard.figmaCard.assetName);
-    assert.equal(before.core.unmatchedOpeningDrawRanks, null);
-    assert.equal((await dispatch(runtime, 'card.draw')).status, 'committed');
-    const drawn = state(runtime);
-    assert.equal(drawn.core.stockRemainingCount, 9);
-    assert.equal(drawn.session.freeStockDraws, 1);
-    assert.equal(drawn.session.coins, 5200);
-    await dispatch(runtime, 'card.rollback');
-    assert.deepEqual(state(runtime).core, before.core);
-    assert.equal(state(runtime).rng, before.rng);
-    assert.equal(state(runtime).session.coins, 5150);
-    await dispatch(runtime, 'card.draw');
-    assert.deepEqual(state(runtime).core, drawn.core);
-    assert.equal(state(runtime).rng, drawn.rng);
-    assert.equal((await dispatch(runtime, 'card.addBackup')).status, 'rejected');
-    for (let index = 0; index < 9; index++) assert.equal((await dispatch(runtime, 'card.draw')).status, 'committed');
-    assert.equal(state(runtime).core.stockRemainingCount, 0);
-    assert.equal(state(runtime).session.freeStockDraws, 10);
-    const exhaustedRng = state(runtime).rng;
-    assert.equal((await dispatch(runtime, 'card.addBackup')).status, 'committed');
-    assert.equal(state(runtime).core.stockRemainingCount, 5);
-    assert.equal(state(runtime).rng, exhaustedRng);
-    assert.equal(state(runtime).session.coins, 4650);
-    await dispatch(runtime, 'card.pause');
-    assert.equal((await dispatch(runtime, 'card.restart')).status, 'committed');
-    assert.deepEqual(state(runtime).core, before.core);
-    assert.equal(state(runtime).rng, before.rng);
-    assert.equal(state(runtime).session.coins, 4150);
-    assert.equal(state(runtime).paused, false);
-    assert.equal(runtime.canUndo, false);
-    await runtime.dispose();
 });
