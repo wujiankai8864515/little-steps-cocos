@@ -1,6 +1,7 @@
+import { discover, discoveryReason } from './UpdateDiscovery';
 import { native } from 'cc';
 import { TaskScope } from '../../foundation/Tasks';
-import { compareVersions, sha256, sha256Async, UpdateIdentity, UPDATE_CHECK_TIMEOUT_MS, UPDATE_CHECK_BUDGET_MS } from './UpdateProtocol';
+import { compareVersions, sha256, sha256Async, UpdateIdentity } from './UpdateProtocol';
 import { ContentFile, DeltaIndex, DeltaPatch, pendingPatches, validateDeltaIndex } from './DeltaProtocol';
 
 interface State {
@@ -73,16 +74,25 @@ export class NativeDeltaUpdate {
         this.removeDirectory(this.previous);this.cleanStaging();native.fileUtils.removeFile(this.journalPath);
     }
 
+    public notice = '';
     public async run(status:(text:string)=>void):Promise<'restart'|'local'|null> {
         const state=this.read<State>(this.marker);
         const cached=state?.compatibility===this.identity.nativeCompatibility && state.paths?.length===1
             && state.paths[0]===this.cache && native.fileUtils.isDirectoryExist(this.cache) && Boolean(state.version);
         // Reach a real healthy home before considering another update during a trial boot.
         if(cached && state!.probePending)return 'local';
-        let index:DeltaIndex;
-        try { index=await this.lifetime.run(scope=>this.fetch(scope),UPDATE_CHECK_BUDGET_MS); }
-        catch (error) { this.lifetime.check();console.warn('[Delta check] using local/legacy channel',error instanceof Error?error.message:String(error));return null; }
         const current=cached?state!.version!:this.identity.version;
+        let index: DeltaIndex;
+        try {
+            index = await this.fetch(current, status);
+            this.lifetime.check();
+        } catch (error) {
+            this.lifetime.check();
+            this.notice = discoveryReason(error);
+            console.warn('[Delta check] using local/legacy channel', error);
+            return null;
+        }
+        if (index.version === state?.blockedVersion) this.notice = '新版启动失败，已回退';
         if (compareVersions(current,index.bridgeVersion)<0) return null;
         const patches=pendingPatches(index,current,state?.blockedVersion);
         if (!patches.length) return 'local';
@@ -131,7 +141,7 @@ export class NativeDeltaUpdate {
             }
             this.cleanStaging();native.fileUtils.removeFile(this.journalPath);
             native.fileUtils.setSearchPaths(searchPaths);native.fileUtils.purgeCachedEntries();
-            this.lifetime.check();console.warn('[Delta update] current content retained',error);status('使用本地内容');return 'local';
+            this.lifetime.check();console.warn('[Delta update] current content retained',error);this.notice = '资源更新失败'; status(this.notice + '，使用本地内容');return 'local';
         }
     }
 
@@ -159,15 +169,12 @@ export class NativeDeltaUpdate {
             if (index%16===0) { status(`正在校验内容 ${Math.floor(index/patch.files.length*100)}%`);await new Promise<void>(resolve=>setTimeout(resolve,0)); }
         }
     }
-    private fetch(scope:TaskScope):Promise<DeltaIndex> {
-        return new Promise((resolve,reject)=>{
-            const request=new XMLHttpRequest();let done=false;
-            const finish=(error?:Error,value?:DeltaIndex)=>{if(done)return;done=true;release();request.onload=request.onerror=request.ontimeout=request.onabort=null;error?reject(error):resolve(value!);};
-            const release=scope.own(()=>{request.abort();finish(new Error('更新检查取消'));});
-            request.open('GET',this.identity.hotUpdateBaseUrl+'delta/latest/index.json?t='+Date.now(),true);request.timeout=UPDATE_CHECK_TIMEOUT_MS;
-            request.onload=()=>{if(request.status!==200)return finish(new Error('增量入口不可用'));try{scope.check();finish(undefined,validateDeltaIndex(JSON.parse(request.responseText),this.identity));}catch(error){finish(error instanceof Error?error:new Error(String(error)));}};
-            request.onerror=request.ontimeout=request.onabort=()=>finish(new Error('增量检查未完成'));request.send();
-        });
+    private async fetch(current: string, status: (text: string) => void): Promise<DeltaIndex> {
+        compareVersions(current, this.identity.version);
+        const base = this.identity.hotUpdateBaseUrl + 'delta/latest/';
+        const text = await discover(this.lifetime, base + 'from/' + current + '.json', status, base + 'index.json');
+        this.lifetime.check();
+        return validateDeltaIndex(JSON.parse(text), this.identity);
     }
     private async apply(patch:DeltaPatch,current:string,status:(text:string)=>void):Promise<void> {
         const manifest={packageUrl:patch.packageUrl,remoteManifestUrl:this.identity.remoteManifestUrl,

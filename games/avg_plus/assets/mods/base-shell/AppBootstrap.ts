@@ -69,6 +69,13 @@ export class AppBootstrap extends Component {
         const result = await updater.run(text => this.setMessage(text));
         this.lifetime.check();
         if (result === 'restart') { game.restart(); return; }
+        if (updater.notice) {
+            const label = this.versionBadge?.getChildByName('VersionText')?.getComponent(Label);
+            if (label) {
+                label.string = updater.notice + ' · 本地版本 ' + releaseInfo.displayVersion;
+                label.color = new Color(255, 222, 92, 255);
+            }
+        }
         this.startup.setStage('正在准备你的故事…', 0.5);
         const [assets, flow, config, chapters] = await this.lifetime.run(() => Promise.all([
             this.loadLevels(), this.loadJson('config/game-flow').then(parseGameFlow),

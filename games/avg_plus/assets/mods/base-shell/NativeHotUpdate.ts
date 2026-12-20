@@ -1,7 +1,8 @@
+import { discover, discoveryReason } from './UpdateDiscovery';
 import { native } from 'cc';
 import { NATIVE } from 'cc/env';
 import { TaskScope } from '../../foundation/Tasks';
-import { compareVersions, sha256, UpdateIdentity, UpdateManifest, validateUpdate, UPDATE_CHECK_TIMEOUT_MS, UPDATE_CHECK_BUDGET_MS } from './UpdateProtocol';
+import { compareVersions, sha256, UpdateIdentity, validateUpdate } from './UpdateProtocol';
 import { NativeDeltaUpdate } from './NativeDeltaUpdate';
 
 type Result = 'local' | 'restart';
@@ -42,18 +43,29 @@ export class NativeHotUpdate {
         }
         new NativeDeltaUpdate(this.lifetime,this.identity()).confirm();
     }
+    public notice = '';
     public async run(status: (text: string) => void): Promise<Result> {
         if (!NATIVE) return 'local';
+        let checking = true;
         try {
             const identity = this.identity();
             const delta=new NativeDeltaUpdate(this.lifetime,identity);
             if(delta.recover())return 'restart';
             status('正在检查更新…');
             const incremental=await delta.run(status);
-            this.lifetime.check();if(incremental)return incremental;
-            const manifest = await this.lifetime.run(scope => this.fetchManifest(identity, scope), UPDATE_CHECK_BUDGET_MS);
             this.lifetime.check();
-            if (this.readState()?.blockedVersion === manifest.version) return 'local';
+            this.notice = delta.notice;
+            if (incremental) return incremental;
+            // A failed delta check already consumed its retry. Keep the bridge fallback bounded.
+            const text = await discover(this.lifetime, identity.remoteManifestUrl, status, undefined, !delta.notice);
+            this.lifetime.check();
+            const manifest = validateUpdate(JSON.parse(text), identity);
+            this.lifetime.check();
+            if (this.readState()?.blockedVersion === manifest.version) {
+                this.notice = this.notice || '新版启动失败，已回退';
+                return 'local';
+            }
+            checking = false;
             const cache = native.fileUtils.getWritablePath() + 'avg-plus-hot-update/';
             const manager = new native.AssetsManager('project.manifest', cache, compareVersions);
             if (!manager.getLocalManifest()?.isLoaded()) throw new Error('本地更新清单缺失');
@@ -86,33 +98,10 @@ export class NativeHotUpdate {
         } catch (error) {
             this.lifetime.check();
             console.warn('[NativeHotUpdate] 本地版本启动：', error);
-            status('使用本地内容');
+            this.notice = this.notice || (checking ? discoveryReason(error) : '资源更新失败');
+            status(this.notice + '，使用本地内容');
             return 'local';
         }
-    }
-    private fetchManifest(identity: UpdateIdentity, scope: TaskScope): Promise<UpdateManifest> {
-        return new Promise((resolve, reject) => {
-            const request = new XMLHttpRequest();
-            let done = false;
-            const release = scope.own(() => { request.abort(); finish(new Error('更新检查已取消')); });
-            const finish = (error?: Error, manifest?: UpdateManifest) => {
-                if (done) return;
-                done = true; release();
-                request.onload = request.onerror = request.ontimeout = request.onabort = null;
-                error ? reject(error) : resolve(manifest!);
-            };
-            request.open('GET', identity.remoteManifestUrl + '?t=' + Date.now(), true);
-            request.timeout = UPDATE_CHECK_TIMEOUT_MS;
-            request.onload = () => {
-                if (request.status !== 200) return finish(new Error('更新服务暂不可用'));
-                try { scope.check(); finish(undefined, validateUpdate(JSON.parse(request.responseText), identity)); }
-                catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
-            };
-            request.onerror = () => finish(new Error('更新网络不可用'));
-            request.ontimeout = () => finish(new Error('更新检查超时'));
-            request.onabort = () => finish(new Error('更新检查中断'));
-            request.send();
-        });
     }
     private download(manager: native.AssetsManager, scope: TaskScope, status: (text: string) => void): Promise<void> {
         return new Promise((resolve, reject) => {
