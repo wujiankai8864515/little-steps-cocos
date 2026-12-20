@@ -63,7 +63,7 @@ export class AppBootstrap extends Component {
         this.startup = loadingRoot.addComponent(StartupPresentation); this.startup.open();
         await this.startup.firstDraw(); this.lifetime.check();
         const releaseInfo=await this.lifetime.run(()=>this.loadJson('config/release-info'),CONTENT_TIMEOUT_MS);
-        this.lifetime.check();this.showVersion(releaseInfo.displayVersion);
+        this.lifetime.check();this.showVersion(releaseInfo.displayVersion, releaseInfo.hotUpdateVersion);
         this.startup.setStage('正在检查更新…', 0.2);
         const updater = new NativeHotUpdate(this.lifetime);
         const result = await updater.run(text => this.setMessage(text));
@@ -313,7 +313,8 @@ export class AppBootstrap extends Component {
         if(this.versionBadge?.isValid)this.versionBadge.setSiblingIndex(this.node.children.length-1);
         this.raiseCoinBall();
     }
-    private showVersion(value:string):void {
+    private showVersion(value:string, hotUpdateVersion:string):void {
+        const testUpdate = hotUpdateVersion === '0.1.0.16';
         if(value!=='开发版本'&&!/^\d{4}(?:-\d{2}){5}$/.test(value))throw new Error('版本时间格式无效');
         const root=this.versionBadge=new Node('VersionBadge');root.layer=this.node.layer;
         root.addComponent(UITransform).setContentSize(840,44);this.node.addChild(root);
@@ -322,8 +323,8 @@ export class AppBootstrap extends Component {
         const background=root.addComponent(Graphics);background.fillColor=new Color(15,10,29,170);
         background.roundRect(-420,-22,840,44,22);background.fill();
         const text=new Node('VersionText');text.layer=root.layer;text.addComponent(UITransform).setContentSize(830,44);root.addChild(text);
-        const label=text.addComponent(Label);label.string='版本 '+value;label.fontSize=23;label.lineHeight=32;
-        label.color=new Color(230,215,246,230);label.horizontalAlign=HorizontalTextAlignment.CENTER;label.verticalAlign=VerticalTextAlignment.CENTER;
+        const label=text.addComponent(Label);label.string=(testUpdate ? '热更新测试 16  ·  ' : '')+'版本 '+value;label.fontSize=23;label.lineHeight=32;
+        label.color=testUpdate ? new Color(255,222,92,255) : new Color(230,215,246,230);label.horizontalAlign=HorizontalTextAlignment.CENTER;label.verticalAlign=VerticalTextAlignment.CENTER;
     }
     protected onDestroy():void {this.lifetime.dispose();void this.shell?.dispose();}
 }
