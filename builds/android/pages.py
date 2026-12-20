@@ -170,6 +170,13 @@ def assemble(repository, destination, fetch=request, release_list=None):
                     'nativeCompatibility':snapshots[bridge]['nativeCompatibility'],'updates':chain}
         # Discovery is fetched at every startup; whitespace needlessly increases transfer time.
         (delta/'index.json').write_text(json.dumps(index_data,ensure_ascii=False,separators=(',',':'))+'\n')
+        # Bound site size while letting current clients check without historical file lists.
+        recent = delta / 'from'
+        recent.mkdir()
+        for offset in range(max(0, len(chain) - 3), len(chain) + 1):
+            start = chain[offset - 1]['version'] if offset else bridge
+            suffix = {**index_data, 'bridgeVersion': start, 'updates': chain[offset:]}
+            (recent / (start + '.json')).write_text(json.dumps(suffix, ensure_ascii=False, separators=(',', ':')) + '\n')
         (delta/'avg-plus-content.json').write_text(json.dumps(snapshots[latest_any],ensure_ascii=False,indent=2)+'\n')
         display=index_data['displayVersion'] or latest_any
         text=f'当前版本：{display}（北京时间）。游戏支持增量热更新，普通更新无需重新安装 APK。'

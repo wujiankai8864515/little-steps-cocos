@@ -114,6 +114,11 @@ class DeltaTests(unittest.TestCase):
             self.assertEqual(index['bridgeVersion'], '0.1.0.6')
             self.assertEqual(index['version'], '0.1.0.8')
             self.assertEqual([p['version'] for p in index['updates']], ['0.1.0.7', '0.1.0.8'])
+            recent = channel / 'delta/latest/from'
+            for offset, version in enumerate(['0.1.0.6', '0.1.0.7', '0.1.0.8']):
+                suffix = json.loads((recent / (version + '.json')).read_text())
+                self.assertEqual(suffix, {**index, 'bridgeVersion': version, 'updates': index['updates'][offset:]})
+            self.assertLess((recent / '0.1.0.8.json').stat().st_size, 512)
             self.assertIn('2026-10-14-18-30-01', (channel / 'index.html').read_text())
             with self.assertRaisesRegex(ValueError, 'parent mismatch'):
                 with contextlib.redirect_stdout(io.StringIO()):
